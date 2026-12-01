@@ -1,3 +1,6 @@
+DEFAULT_HINT = "Space pause · R restart · H hud · S screenshot · Esc quit"
+
+
 def format_hud_lines(
     t: float,
     wind_strength: float,
@@ -9,6 +12,19 @@ def format_hud_lines(
     bottom_left = (
         f"@Masud744/ASCIIWave  wind {wind_pct:2d}%  petals {petal_count:3d}  glyphs {active_glyphs:,}"
     )
-    bottom_hint = "Space pause · R restart · H hud · S screenshot · Esc quit"
-    return top_right, bottom_left, bottom_hint
+    return top_right, bottom_left, DEFAULT_HINT
 
+
+def format_meadow_hud_lines(
+    t: float,
+    daisies: int,
+    moon_vis: float,
+    fireflies: int,
+    active_glyphs: int,
+) -> tuple[str, str, str]:
+    top_right = f"t {t:05.2f}s"
+    moon_pct = int(round(moon_vis * 100))
+    bottom_left = (
+        f"@Masud744/ASCIIWave  daisies {daisies:,}  moon {moon_pct:3d}%  fireflies {fireflies:2d}  glyphs {active_glyphs:,}"
+    )
+    return top_right, bottom_left, DEFAULT_HINT

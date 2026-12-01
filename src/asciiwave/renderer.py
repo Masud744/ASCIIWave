@@ -120,7 +120,7 @@ class AsciiRenderer:
         frame = (np.clip(composed, 0.0, 1.0) * 255.0).astype(np.uint8)
 
         if hud_lines is not None:
-            frame = self._draw_hud(frame, hud_lines)
+            frame = self.draw_hud(frame, hud_lines)
         return frame
 
     def _compute_bloom(self, fg_buffer: np.ndarray) -> np.ndarray:
@@ -136,7 +136,7 @@ class AsciiRenderer:
         upscaled = blurred.resize((self.canvas.width, self.canvas.height), Image.Resampling.BILINEAR)
         return np.asarray(upscaled, dtype=np.float32) / 255.0
 
-    def _draw_hud(self, frame: np.ndarray, hud_lines: tuple[str, str, str]) -> np.ndarray:
+    def draw_hud(self, frame: np.ndarray, hud_lines: tuple[str, str, str]) -> np.ndarray:
         top_right, bottom_left, bottom_hint = hud_lines
         img = Image.fromarray(frame)
         draw = ImageDraw.Draw(img)

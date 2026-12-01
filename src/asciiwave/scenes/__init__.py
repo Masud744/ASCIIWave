@@ -1,0 +1,1 @@
+"""Scene implementations for ASCIIWave."""

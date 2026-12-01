@@ -8,10 +8,12 @@ from asciiwave.effects.environment import (
     step_petals,
 )
 from asciiwave.effects.figure import compute_wind_strength, render_figure_layer
-from asciiwave.effects.hud import format_hud_lines
+from asciiwave.effects.hud import format_hud_lines, format_meadow_hud_lines
 from asciiwave.image_prep import load_figure
 from asciiwave.renderer import FrameGrid
 from asciiwave.scene import AsciiWaveScene
+from asciiwave.scenes.meadow import DreamcoreMeadowScene
+from asciiwave.scenes.sky import make_tileable_noise
 
 
 def test_figure_masks_pin_armor_and_wave_cloak() -> None:
@@ -98,3 +100,26 @@ def test_wind_strength_stays_bounded() -> None:
 def test_hud_shows_repo_handle() -> None:
     _, bottom_left, _ = format_hud_lines(1.5, 0.72, 130, 6500)
     assert "@Masud744/ASCIIWave" in bottom_left
+
+
+def test_tileable_noise_range_and_shape() -> None:
+    noise = make_tileable_noise(64, power=3.2, seed=11)
+    assert noise.shape == (64, 64)
+    assert float(noise.min()) >= 0.0
+    assert float(noise.max()) <= 1.0
+
+
+def test_meadow_scene_renders_expected_shape_and_hud() -> None:
+    meadow = DreamcoreMeadowScene()
+    cfg = CanvasConfig()
+
+    f0 = meadow.step_frame(0.5)
+    f1 = meadow.step_frame(4.0)
+
+    assert f0.shape == (cfg.height, cfg.width, 3)
+    assert f0.dtype == np.uint8
+    assert not np.array_equal(f0, f1)
+
+    _, bottom_left, _ = format_meadow_hud_lines(2.0, 280, 0.75, 22, 6200)
+    assert "@Masud744/ASCIIWave" in bottom_left
+    assert "daisies 280" in bottom_left
