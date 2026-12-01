@@ -1,0 +1,28 @@
+# Keep downloaded reference clips and rendered videos local
+*.mp4
+*.MP4
+*.mkv
+*.mov
+*.webm
+outputs/
+screenshots/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# Secrets & OS
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+.DS_Store
