@@ -1,8 +1,15 @@
 import numpy as np
 
-from asciiwave.config import CanvasConfig, DEFAULT_IMAGE_PATH, FigureLayout
-from asciiwave.effects.figure import compute_wind_strength
+from asciiwave.config import CanvasConfig, DEFAULT_IMAGE_PATH, EnvironmentConfig, FigureLayout, Palette, WindConfig
+from asciiwave.effects.environment import (
+    build_petals,
+    build_shooting_stars,
+    render_shooting_stars,
+    step_petals,
+)
+from asciiwave.effects.figure import compute_wind_strength, render_figure_layer
 from asciiwave.image_prep import load_figure
+from asciiwave.renderer import FrameGrid
 from asciiwave.scene import AsciiWaveScene
 
 
@@ -15,10 +22,56 @@ def test_figure_masks_pin_armor_and_wave_cloak() -> None:
     assert fig.crimson_mask.any()
     assert fig.blade_mask.any()
 
-    # Center of upper torso/mask stays anchored while outer crimson cloak moves freely
     h, w = fig.wind_weight.shape
     assert float(fig.wind_weight[int(0.22 * h), int(0.36 * w)]) < 0.05
     assert float(fig.wind_weight[int(0.55 * h), int(0.75 * w)]) > 0.45
+
+
+def test_figure_compositing_preserves_background_cells() -> None:
+    cfg = CanvasConfig()
+    layout = FigureLayout()
+    fig = load_figure(DEFAULT_IMAGE_PATH, layout.cols, layout.rows, supersample=3)
+    grid = FrameGrid(cfg.rows, cfg.cols)
+
+    # Top-left corner of FigureLayout sits outside the figure silhouette
+    grid.set_cell(layout.row_offset, layout.col_offset, "|", (0.4, 0.4, 0.4))
+    sil = render_figure_layer(
+        grid,
+        fig,
+        layout,
+        WindConfig(),
+        EnvironmentConfig(),
+        Palette(),
+        t=0.5,
+        wind_strength=0.65,
+    )
+
+    assert not sil[layout.row_offset, layout.col_offset]
+    assert grid.glyphs[layout.row_offset, layout.col_offset] == ord("|") - 32
+
+
+def test_petals_never_reverse_when_wind_drops() -> None:
+    cfg = CanvasConfig()
+    env = EnvironmentConfig()
+    petals = build_petals(cfg, env)
+
+    prev_x = petals.x.copy()
+    for wind in (0.95, 0.70, 0.40, 0.25):
+        step_petals(petals, dt=1.0 / 30.0, wind_strength=wind, canvas=cfg)
+        dx = (petals.x - prev_x) % float(cfg.cols)
+        assert np.all(dx > 0.0)
+        assert np.all(dx < 2.0)
+        prev_x = petals.x.copy()
+
+
+def test_shooting_star_draws_during_active_window() -> None:
+    cfg = CanvasConfig()
+    env = EnvironmentConfig()
+    grid = FrameGrid(cfg.rows, cfg.cols)
+    events = build_shooting_stars(cfg)
+
+    render_shooting_stars(grid, events, env, t=0.55)
+    assert grid.active_count() > 0
 
 
 def test_scene_renders_expected_shape_and_variation_over_time() -> None:
@@ -38,4 +91,4 @@ def test_wind_strength_stays_bounded() -> None:
     scene = AsciiWaveScene(DEFAULT_IMAGE_PATH)
     for t in np.linspace(0.0, 20.0, 50):
         w = compute_wind_strength(float(t), scene.wind_cfg)
-        assert 0.12 <= w <= 1.0
+        assert 0.40 <= w <= 0.94

@@ -49,3 +49,4 @@ python3 main.py --screenshot screenshots/preview.png --time 3.2
 ```bash
 pytest -v
 ```
+

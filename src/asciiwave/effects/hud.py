@@ -11,3 +11,4 @@ def format_hud_lines(
     )
     bottom_hint = "Space pause · R restart · H hud · S screenshot · Esc quit"
     return top_right, bottom_left, bottom_hint
+

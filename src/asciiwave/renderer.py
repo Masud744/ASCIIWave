@@ -3,7 +3,7 @@ import shutil
 import subprocess
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from asciiwave.config import CanvasConfig, FONT_CANDIDATES, Palette
 
@@ -113,12 +113,28 @@ class AsciiRenderer:
         fg_canvas[y_pad : y_pad + grid_h, x_pad : x_pad + grid_w] = fg_grid
 
         self.trail = np.maximum(fg_canvas, self.trail * self.canvas.trail_decay)
-        composed = np.clip(self.bg_layer + self.trail, 0.0, 1.0)
-        frame = (composed * 255.0).astype(np.uint8)
+        composed = self.bg_layer + self.trail
+        if self.canvas.glow_strength > 0.0:
+            composed = composed + self._compute_bloom(self.trail) * self.canvas.glow_strength
+
+        frame = (np.clip(composed, 0.0, 1.0) * 255.0).astype(np.uint8)
 
         if hud_lines is not None:
             frame = self._draw_hud(frame, hud_lines)
         return frame
+
+    def _compute_bloom(self, fg_buffer: np.ndarray) -> np.ndarray:
+        """Fast downsampled Gaussian bloom around bright silver, crimson, and star highlights."""
+        small_w = max(32, self.canvas.width // 4)
+        small_h = max(32, self.canvas.height // 4)
+        highlights = np.clip((fg_buffer - 0.14) / 0.86, 0.0, 1.0)
+        small = Image.fromarray((highlights * 255.0).astype(np.uint8)).resize(
+            (small_w, small_h),
+            Image.Resampling.BILINEAR,
+        )
+        blurred = small.filter(ImageFilter.GaussianBlur(radius=5))
+        upscaled = blurred.resize((self.canvas.width, self.canvas.height), Image.Resampling.BILINEAR)
+        return np.asarray(upscaled, dtype=np.float32) / 255.0
 
     def _draw_hud(self, frame: np.ndarray, hud_lines: tuple[str, str, str]) -> np.ndarray:
         top_right, bottom_left, bottom_hint = hud_lines

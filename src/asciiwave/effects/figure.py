@@ -14,11 +14,11 @@ from asciiwave.renderer import FrameGrid
 
 
 def compute_wind_strength(t: float, wind: WindConfig) -> float:
-    """Smooth oscillatory breeze with rolling gusts in [0.12, 1.0]."""
-    primary = 0.5 + 0.5 * np.sin(0.65 * t)
-    gust = 0.5 + 0.5 * np.sin(1.45 * t + 0.9)
-    raw = wind.base_speed * (0.55 + 0.45 * primary) + wind.gust_speed * (gust ** 2)
-    return float(np.clip(raw, 0.12, 1.0))
+    """Slow, smooth one-directional breeze swell in [0.40, 0.94]."""
+    primary = 0.5 + 0.5 * np.sin(0.24 * t + 0.35)
+    gust = 0.5 + 0.5 * np.sin(0.54 * t + 1.1)
+    raw = wind.base_speed * (0.70 + 0.30 * primary) + wind.gust_speed * (gust ** 2)
+    return float(np.clip(raw, 0.40, 0.94))
 
 
 def render_figure_layer(
@@ -32,7 +32,7 @@ def render_figure_layer(
     wind_strength: float,
     supersample: int = 3,
 ) -> np.ndarray:
-    """Render the Scarlet Huntress onto the ASCII grid and return her canvas silhouette."""
+    """Composite the Scarlet Huntress onto the grid without wiping background layers."""
     sh, sw, _ = fig.rgb.shape
     rows, cols = layout.rows, layout.cols
 
@@ -45,21 +45,13 @@ def render_figure_layer(
     cx = np.clip(np.round((u_grid + 0.5) * supersample - 0.5).astype(np.int32), 0, sw - 1)
     cell_weight = fig.wind_weight[cy, cx]
 
-    phase1 = tau * (1.35 * u + 0.72 * v - t / wind_cfg.wave_period)
-    phase2 = tau * (2.55 * u - 1.15 * v - 1.45 * t / wind_cfg.wave_period)
+    # Coherent single-direction wave flowing down-right with the breeze
+    phase = tau * (1.25 * u + 0.65 * v - t / wind_cfg.wave_period)
+    ripple = 0.78 * np.sin(phase) + 0.22 * np.sin(2.0 * phase + 0.5)
 
-    dx_cells = (
-        (0.72 * np.sin(phase1) + 0.28 * np.sin(phase2) + 0.28)
-        * wind_strength
-        * wind_cfg.max_dx_cells
-        * cell_weight
-    )
-    dy_cells = (
-        (0.65 * np.cos(0.9 * phase1) + 0.35 * np.sin(phase2))
-        * wind_strength
-        * wind_cfg.max_dy_cells
-        * cell_weight
-    )
+    # Positive lean keeps cloth streaming rightward rather than snapping back left
+    dx_cells = (0.55 + 0.45 * ripple) * wind_strength * wind_cfg.max_dx_cells * cell_weight
+    dy_cells = np.cos(phase) * wind_strength * wind_cfg.max_dy_cells * cell_weight
 
     sx = np.clip(np.round((u_grid + 0.5 - dx_cells) * supersample - 0.5).astype(np.int32), 0, sw - 1)
     sy = np.clip(np.round((v_grid + 0.5 - dy_cells) * supersample - 0.5).astype(np.int32), 0, sh - 1)
@@ -70,14 +62,18 @@ def render_figure_layer(
     sampled_blade = fig.blade_mask[sy, sx]
     sampled_crimson = fig.crimson_mask[sy, sx]
 
-    # Gamma lift and crimson saturation boost keep dark armor folds and red cape vivid in ASCII
-    sampled_rgb = np.power(np.clip(sampled_rgb, 0.0, 1.0), 0.80)
+    # Gamma lift and richer crimson fold density keep cloth folds lush instead of sparse dots
+    sampled_rgb = np.power(np.clip(sampled_rgb, 0.0, 1.0), 0.78)
+    crimson_lifted = np.clip(sampled_rgb * np.array([1.58, 0.92, 0.96], dtype=np.float32), 0.0, 1.0)
+    crimson_lifted = np.maximum(crimson_lifted, np.array([0.22, 0.025, 0.04], dtype=np.float32))
     sampled_rgb = np.where(
         sampled_crimson[:, :, None],
-        np.clip(sampled_rgb * np.array([1.48, 0.90, 0.94], dtype=np.float32), 0.0, 1.0),
-        np.clip(sampled_rgb * 1.18, 0.0, 1.0),
+        crimson_lifted,
+        np.clip(sampled_rgb * 1.22, 0.0, 1.0),
     )
-    sampled_luma = np.clip(np.power(np.clip(sampled_luma, 0.0, 1.0), 0.72) * 1.18, 0.0, 1.0)
+
+    sampled_luma = np.clip(np.power(np.clip(sampled_luma, 0.0, 1.0), 0.70) * 1.20, 0.0, 1.0)
+    sampled_luma = np.where(sampled_crimson, np.maximum(sampled_luma, 0.24), sampled_luma)
 
     # Periodic rapier glint sweep from hilt to tip
     hx, hy = fig.blade_hilt[0] / supersample, fig.blade_hilt[1] / supersample
@@ -91,15 +87,11 @@ def render_figure_layer(
     glint_head_rc: tuple[int, int] | None = None
 
     if glint_active:
-        band = np.exp(-((blade_proj - glint_phase) / 0.075) ** 2) * (blade_proj >= -0.05) * (blade_proj <= 1.08)
+        band = np.exp(-((blade_proj - glint_phase) / 0.08) ** 2) * (blade_proj >= -0.05) * (blade_proj <= 1.08)
         glint_mask = sampled_blade * band
         warm = np.array(palette.warm_white, dtype=np.float32)
-        sampled_rgb = np.clip(
-            sampled_rgb + glint_mask[:, :, None] * warm * 0.95,
-            0.0,
-            1.0,
-        )
-        sampled_luma = np.clip(sampled_luma + glint_mask * 0.85, 0.0, 1.0)
+        sampled_rgb = np.clip(sampled_rgb + glint_mask[:, :, None] * warm * 1.05, 0.0, 1.0)
+        sampled_luma = np.clip(sampled_luma + glint_mask * 0.90, 0.0, 1.0)
         if 0.0 <= glint_phase <= 1.0:
             gr = int(round(layout.row_offset + hy + glint_phase * vy))
             gc = int(round(layout.col_offset + hx + glint_phase * vx))
@@ -113,21 +105,25 @@ def render_figure_layer(
     r0, r1 = layout.row_offset, layout.row_offset + rows
     c0, c1 = layout.col_offset, layout.col_offset + cols
 
-    # Protect edge cases where layout sits near grid bounds
     rr0, rr1 = max(0, r0), min(grid.rows, r1)
     cc0, cc1 = max(0, c0), min(grid.cols, c1)
     sr0, sr1 = rr0 - r0, rr1 - r0
     sc0, sc1 = cc0 - c0, cc1 - c0
 
-    grid.glyphs[rr0:rr1, cc0:cc1] = glyph_codes[sr0:sr1, sc0:sc1]
+    slice_sil = sampled_sil[sr0:sr1, sc0:sc1]
+    grid.glyphs[rr0:rr1, cc0:cc1] = np.where(
+        slice_sil,
+        glyph_codes[sr0:sr1, sc0:sc1],
+        grid.glyphs[rr0:rr1, cc0:cc1],
+    )
     grid.rgb[rr0:rr1, cc0:cc1] = np.where(
-        sampled_sil[sr0:sr1, sc0:sc1, None],
+        slice_sil[:, :, None],
         sampled_rgb[sr0:sr1, sc0:sc1],
-        0.0,
+        grid.rgb[rr0:rr1, cc0:cc1],
     )
 
     canvas_sil = np.zeros((grid.rows, grid.cols), dtype=bool)
-    canvas_sil[rr0:rr1, cc0:cc1] = sampled_sil[sr0:sr1, sc0:sc1]
+    canvas_sil[rr0:rr1, cc0:cc1] = slice_sil
 
     if glint_head_rc is not None:
         _draw_star_flare(grid, glint_head_rc[0], glint_head_rc[1], palette.warm_white)
@@ -143,12 +139,12 @@ def _draw_star_flare(
 ) -> None:
     offsets = (
         (0, 0, "*", 1.0),
-        (-1, 0, "|", 0.72),
-        (1, 0, "|", 0.72),
-        (0, -1, "-", 0.72),
-        (0, 1, "-", 0.72),
-        (0, -2, ".", 0.42),
-        (0, 2, ".", 0.42),
+        (-1, 0, "|", 0.78),
+        (1, 0, "|", 0.78),
+        (0, -1, "-", 0.78),
+        (0, 1, "-", 0.78),
+        (0, -2, ".", 0.48),
+        (0, 2, ".", 0.48),
     )
     for dr, dc, ch, intensity in offsets:
         c_scaled = (color[0] * intensity, color[1] * intensity, color[2] * intensity)

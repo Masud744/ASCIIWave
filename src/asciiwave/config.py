@@ -26,7 +26,9 @@ class CanvasConfig:
     font_px: int = 10
     fps: int = 30
     trail_decay: float = 0.28
-    horizon: float = 0.65
+    glow_strength: float = 0.48
+    horizon: float = 0.63
+    bottom_hud_rows: int = 5
 
     @property
     def cols(self) -> int:
@@ -40,28 +42,30 @@ class CanvasConfig:
 @dataclass(frozen=True)
 class FigureLayout:
     col_offset: int = 2
-    row_offset: int = 8
+    row_offset: int = 9
     cols: int = 114
     rows: int = 84
 
 
 @dataclass(frozen=True)
 class WindConfig:
-    base_speed: float = 0.52
-    gust_speed: float = 0.34
-    wave_period: float = 2.4
-    max_dx_cells: float = 3.2
-    max_dy_cells: float = 1.35
+    base_speed: float = 0.58
+    gust_speed: float = 0.24
+    wave_period: float = 2.8
+    max_dx_cells: float = 2.1
+    max_dy_cells: float = 1.15
 
 
 @dataclass(frozen=True)
 class EnvironmentConfig:
-    n_stars: int = 190
-    n_bright_stars: int = 12
-    n_petals: int = 210
-    grass_density_per_col: int = 5
-    blade_steps: int = 17
-    glint_interval: float = 4.2
+    n_stars: int = 210
+    n_bright_stars: int = 16
+    n_petals: int = 175
+    shooting_star_interval: float = 3.6
+    shooting_star_duration: float = 0.75
+    grass_density_per_col: int = 6
+    blade_steps: int = 18
+    glint_interval: float = 4.0
     glint_duration: float = 0.85
 
 
