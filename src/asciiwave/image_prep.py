@@ -53,20 +53,19 @@ def _build_wind_masks(
     crimson = silhouette & (redness > 0.11) & (r > 0.14)
 
     # Dilate crimson slightly so thin silver rim highlights on billowing cloak edges move with the fabric
-    cloak_glow = _box_blur(crimson.astype(np.float32), radius=3) > 0.16
+    cloak_glow = _box_blur(crimson.astype(np.float32), radius=3) > 0.14
     cloak_zone = cloak_glow & silhouette & ~blade_mask
 
-    # Keep central torso, both gauntlets/hands, and lower boots anchored
-    torso_pin = (nx > 0.24) & (nx < 0.56) & (ny > 0.26) & (ny < 0.72)
+    # Keep central torso, both gauntlets/hands, and legs anchored, while freeing all crimson dress folds
+    armor_pin = (nx > 0.27) & (nx < 0.54) & (ny > 0.24) & (ny < 0.64) & ~crimson
+    legs_pin = (nx > 0.30) & (nx < 0.52) & (ny >= 0.60) & ~crimson
     left_hand_pin = (nx > 0.54) & (nx < 0.64) & (ny > 0.43) & (ny < 0.58) & (redness < 0.09)
-    cloak_dist = np.maximum(
-        np.clip((nx - 0.47) / 0.35, 0.0, 1.0),
-        np.clip((0.28 - nx) / 0.18, 0.0, 1.0),
-    )
-    cloak_drop = np.clip((ny - 0.36) / 0.35, 0.0, 1.0)
+
+    anchor_dist = np.hypot((nx - 0.41) * 1.15, np.maximum(ny - 0.36, 0.0) * 0.85)
+    cloak_dist = np.clip((anchor_dist - 0.08) / 0.34, 0.25, 1.0)
     cloak_weight = np.where(
-        cloak_zone & ~torso_pin & ~left_hand_pin,
-        np.maximum(cloak_dist, cloak_drop * 0.72),
+        cloak_zone & ~armor_pin & ~legs_pin & ~left_hand_pin,
+        cloak_dist,
         0.0,
     )
 
@@ -79,7 +78,7 @@ def _build_wind_masks(
         & (ny <= 0.335)
         & ~pauldron_pin
     )
-    hair_ramp = np.clip((nx - 0.43) / 0.27, 0.0, 1.0)
+    hair_ramp = np.clip((nx - 0.43) / 0.25, 0.0, 1.0)
     hair_weight = np.where(hair_region, hair_ramp, 0.0)
 
     # Subtle bottom coat-tail sway without moving knees, boots, or left hand
@@ -92,13 +91,13 @@ def _build_wind_masks(
         & ~blade_mask
         & ~left_hand_pin
     )
-    tail_weight = np.where(coat_tail, np.clip((nx - 0.48) / 0.25, 0.0, 0.45), 0.0)
+    tail_weight = np.where(coat_tail, np.clip((nx - 0.48) / 0.24, 0.0, 0.58), 0.0)
 
     combined = np.maximum.reduce([cloak_weight, hair_weight, tail_weight])
-    combined = np.where(blade_mask | left_hand_pin | pauldron_pin, 0.0, combined)
+    combined = np.where(blade_mask | left_hand_pin | pauldron_pin | armor_pin | legs_pin, 0.0, combined)
     smoothed = _box_blur(combined, radius=2)
     wind_weight = np.clip(
-        np.where(silhouette & ~blade_mask & ~left_hand_pin, smoothed, 0.0),
+        np.where(silhouette & ~blade_mask & ~left_hand_pin & ~armor_pin & ~legs_pin, smoothed, 0.0),
         0.0,
         1.0,
     )

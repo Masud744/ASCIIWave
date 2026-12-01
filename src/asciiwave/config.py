@@ -49,11 +49,11 @@ class FigureLayout:
 
 @dataclass(frozen=True)
 class WindConfig:
-    base_speed: float = 0.58
-    gust_speed: float = 0.24
-    wave_period: float = 2.8
-    max_dx_cells: float = 2.1
-    max_dy_cells: float = 1.15
+    base_speed: float = 0.62
+    gust_speed: float = 0.26
+    wave_period: float = 1.65
+    max_dx_cells: float = 4.6
+    max_dy_cells: float = 2.65
 
 
 @dataclass(frozen=True)

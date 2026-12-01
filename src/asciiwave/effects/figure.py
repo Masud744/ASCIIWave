@@ -45,35 +45,62 @@ def render_figure_layer(
     cx = np.clip(np.round((u_grid + 0.5) * supersample - 0.5).astype(np.int32), 0, sw - 1)
     cell_weight = fig.wind_weight[cy, cx]
 
-    # Coherent single-direction wave flowing down-right with the breeze
-    phase = tau * (1.25 * u + 0.65 * v - t / wind_cfg.wave_period)
-    ripple = 0.78 * np.sin(phase) + 0.22 * np.sin(2.0 * phase + 0.5)
+    # Coherent single-direction silk cloth wave flowing across cloak and hair
+    phase = tau * (1.75 * u + 0.95 * v - t / wind_cfg.wave_period)
+    ripple = 0.76 * np.sin(phase) + 0.24 * np.sin(2.0 * phase + 0.45)
 
-    # Positive lean keeps cloth streaming rightward rather than snapping back left
-    dx_cells = (0.55 + 0.45 * ripple) * wind_strength * wind_cfg.max_dx_cells * cell_weight
-    dy_cells = np.cos(phase) * wind_strength * wind_cfg.max_dy_cells * cell_weight
+    # Combine steady rightward wind stretch with full traveling vertical & horizontal billows
+    dx_cells = (0.35 + 0.85 * ripple) * wind_strength * wind_cfg.max_dx_cells * cell_weight
+    dy_cells = np.sin(phase + 1.35) * wind_strength * wind_cfg.max_dy_cells * cell_weight
 
-    sx = np.clip(np.round((u_grid + 0.5 - dx_cells) * supersample - 0.5).astype(np.int32), 0, sw - 1)
-    sy = np.clip(np.round((v_grid + 0.5 - dy_cells) * supersample - 0.5).astype(np.int32), 0, sh - 1)
+    # Bilinear interpolation in supersampled space keeps curved cloak waves smooth rather than stair-stepped
+    fx = np.clip((u_grid + 0.5 - dx_cells) * supersample - 0.5, 0.0, float(sw - 1))
+    fy = np.clip((v_grid + 0.5 - dy_cells) * supersample - 0.5, 0.0, float(sh - 1))
+    x0 = np.floor(fx).astype(np.int32)
+    y0 = np.floor(fy).astype(np.int32)
+    x1 = np.minimum(x0 + 1, sw - 1)
+    y1 = np.minimum(y0 + 1, sh - 1)
+    wx = (fx - x0)[:, :, None]
+    wy = (fy - y0)[:, :, None]
 
-    sampled_rgb = fig.rgb[sy, sx].copy()
-    sampled_luma = fig.luma[sy, sx].copy()
+    sampled_rgb = (
+        fig.rgb[y0, x0] * (1.0 - wx) * (1.0 - wy)
+        + fig.rgb[y0, x1] * wx * (1.0 - wy)
+        + fig.rgb[y1, x0] * (1.0 - wx) * wy
+        + fig.rgb[y1, x1] * wx * wy
+    )
+    sampled_luma = (
+        fig.luma[y0, x0] * (1.0 - wx[:, :, 0]) * (1.0 - wy[:, :, 0])
+        + fig.luma[y0, x1] * wx[:, :, 0] * (1.0 - wy[:, :, 0])
+        + fig.luma[y1, x0] * (1.0 - wx[:, :, 0]) * wy[:, :, 0]
+        + fig.luma[y1, x1] * wx[:, :, 0] * wy[:, :, 0]
+    )
+
+    sx = np.rint(fx).astype(np.int32)
+    sy = np.rint(fy).astype(np.int32)
     sampled_sil = fig.silhouette[sy, sx]
     sampled_blade = fig.blade_mask[sy, sx]
     sampled_crimson = fig.crimson_mask[sy, sx]
+    sampled_weight = fig.wind_weight[sy, sx]
 
-    # Gamma lift and richer crimson fold density keep cloth folds lush instead of sparse dots
+    # Traveling cloth-fold crest highlights make wave ripples clearly visible inside the red fabric
+    wave_crest = np.sin(phase + 0.6)
+    cloth_shimmer = np.where(sampled_weight > 0.08, 1.0 + 0.34 * wave_crest * sampled_weight, 1.0)
+
     sampled_rgb = np.power(np.clip(sampled_rgb, 0.0, 1.0), 0.78)
-    crimson_lifted = np.clip(sampled_rgb * np.array([1.58, 0.92, 0.96], dtype=np.float32), 0.0, 1.0)
-    crimson_lifted = np.maximum(crimson_lifted, np.array([0.22, 0.025, 0.04], dtype=np.float32))
+    crimson_lifted = np.clip(sampled_rgb * np.array([1.65, 0.95, 1.0], dtype=np.float32), 0.0, 1.0)
+    crimson_lifted = np.maximum(crimson_lifted, np.array([0.24, 0.03, 0.045], dtype=np.float32))
+    crimson_lifted = np.clip(crimson_lifted * cloth_shimmer[:, :, None], 0.0, 1.0)
+
     sampled_rgb = np.where(
         sampled_crimson[:, :, None],
         crimson_lifted,
-        np.clip(sampled_rgb * 1.22, 0.0, 1.0),
+        np.clip(sampled_rgb * 1.22 * np.where(sampled_weight[:, :, None] > 0.08, cloth_shimmer[:, :, None], 1.0), 0.0, 1.0),
     )
 
     sampled_luma = np.clip(np.power(np.clip(sampled_luma, 0.0, 1.0), 0.70) * 1.20, 0.0, 1.0)
-    sampled_luma = np.where(sampled_crimson, np.maximum(sampled_luma, 0.24), sampled_luma)
+    sampled_luma = np.where(sampled_crimson, np.maximum(sampled_luma, 0.25), sampled_luma)
+    sampled_luma = np.clip(sampled_luma * np.where(sampled_weight > 0.08, 1.0 + 0.36 * wave_crest * sampled_weight, 1.0), 0.0, 1.0)
 
     # Periodic rapier glint sweep from hilt to tip
     hx, hy = fig.blade_hilt[0] / supersample, fig.blade_hilt[1] / supersample
