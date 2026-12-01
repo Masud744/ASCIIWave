@@ -4,6 +4,7 @@
 *.mkv
 *.mov
 *.webm
+reference_videos/
 outputs/
 screenshots/
 
