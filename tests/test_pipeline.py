@@ -8,6 +8,7 @@ from asciiwave.effects.environment import (
     step_petals,
 )
 from asciiwave.effects.figure import compute_wind_strength, render_figure_layer
+from asciiwave.effects.hud import format_hud_lines
 from asciiwave.image_prep import load_figure
 from asciiwave.renderer import FrameGrid
 from asciiwave.scene import AsciiWaveScene
@@ -92,3 +93,8 @@ def test_wind_strength_stays_bounded() -> None:
     for t in np.linspace(0.0, 20.0, 50):
         w = compute_wind_strength(float(t), scene.wind_cfg)
         assert 0.40 <= w <= 0.94
+
+
+def test_hud_shows_repo_handle() -> None:
+    _, bottom_left, _ = format_hud_lines(1.5, 0.72, 130, 6500)
+    assert "@Masud744/ASCIIWave" in bottom_left
