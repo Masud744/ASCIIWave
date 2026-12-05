@@ -318,26 +318,28 @@ class DreamcoreMeadowScene:
         # Live diagonal pixel-art shooting star
         self._draw_shooting_star(sky, t)
 
-        # Two independent cloud layers drifting at different speeds
+        # Two independent cloud layers visibly drifting across the sky at different speeds
         lw1 = self.cloud_rgb_loop1.shape[1]
-        s1 = int(round(t * 5.0)) % lw1
+        s1 = int(round(t * 14.0)) % lw1
         idx1 = (np.arange(w) - s1) % lw1
         c1_rgb = self.cloud_rgb_loop1[:, idx1]
         c1_a = self.cloud_alpha_loop1[:, idx1]
 
         lw2 = self.cloud_rgb_loop2.shape[1]
-        s2 = int(round(t * 10.5)) % lw2
+        s2 = int(round(t * 26.0)) % lw2
         idx2 = (np.arange(w) - s2) % lw2
-        c2_rgb = self.cloud_rgb_loop2[:, idx2]
-        c2_a = self.cloud_alpha_loop2[:, idx2]
+        # Shift mid-altitude cloud band up slightly so thick clouds pass right across the moon
+        c2_rgb = np.roll(self.cloud_rgb_loop2[:, idx2], shift=-110, axis=0)
+        c2_a = np.roll(self.cloud_alpha_loop2[:, idx2], shift=-110, axis=0) * 1.15
+        c2_a = np.clip(c2_a, 0.0, 0.92)
 
         # Composite far cloud layer behind the Moon
         sky = sky * (1.0 - c1_a[:, :, None] * 0.72) + c1_rgb * (c1_a[:, :, None] * 0.72)
 
-        # Measure drifting mid-cloud density passing right over the Moon to drive moon visibility
+        # Measure drifting cloud density over the Moon to drive real moon occlusion %
         mx, my = int(round(self.moon_cx)), int(round(self.moon_cy))
         moon_cloud_a = float(c2_a[max(0, my - 12) : my + 12, max(0, mx - 12) : mx + 12].mean())
-        moon_vis = float(np.clip(1.08 - moon_cloud_a * 0.92, 0.18, 1.0))
+        moon_vis = float(np.clip(1.10 - moon_cloud_a * 1.35, 0.16, 1.0))
 
         # Place crisp pixel-art Moon behind the foreground cloud veil
         ma = self.moon_alpha[: self.sky_h]
@@ -345,16 +347,16 @@ class DreamcoreMeadowScene:
         moon_src = self.moon_rgb[: self.sky_h]
         sky = np.clip(
             sky * (1.0 - ma[:, :, None])
-            + moon_src * ma[:, :, None] * (0.28 + 0.72 * moon_vis)
-            + mh[:, :, None] * np.array([0.24, 0.38, 0.68], dtype=np.float32) * (0.30 + 0.50 * moon_vis),
+            + moon_src * ma[:, :, None] * (0.24 + 0.76 * moon_vis)
+            + mh[:, :, None] * np.array([0.24, 0.38, 0.68], dtype=np.float32) * (0.26 + 0.54 * moon_vis),
             0.0,
             1.0,
         )
 
         # Foreground drifting clouds veil the moon and catch silver-cobalt rim light around it
-        rim = mh * np.clip(c2_a * 1.4, 0.0, 1.0) * (0.25 + 0.55 * moon_vis)
-        c2_lit = np.clip(c2_rgb + rim[:, :, None] * np.array([0.42, 0.58, 0.95], dtype=np.float32), 0.0, 1.0)
-        sky = sky * (1.0 - c2_a[:, :, None] * 0.85) + c2_lit * (c2_a[:, :, None] * 0.85)
+        rim = mh * np.clip(c2_a * 1.5, 0.0, 1.0) * (0.25 + 0.60 * moon_vis)
+        c2_lit = np.clip(c2_rgb + rim[:, :, None] * np.array([0.45, 0.62, 0.98], dtype=np.float32), 0.0, 1.0)
+        sky = sky * (1.0 - c2_a[:, :, None] * 0.88) + c2_lit * (c2_a[:, :, None] * 0.88)
         return np.clip(sky, 0.0, 1.0), moon_vis
 
     def _draw_shooting_star(self, sky: np.ndarray, t: float) -> None:
@@ -392,26 +394,30 @@ class DreamcoreMeadowScene:
                     )
 
     def _render_meadow(self, t: float, moon_vis: float) -> np.ndarray:
-        # Evaluate wind using rigid flower-centroid coordinates so daisies nod cleanly without jelly stretch
-        phase = math.tau * (1.80 * self.m_u_eff - 0.90 * self.m_v_eff - t / 2.25)
+        # Strong visible breeze sweeping across the meadow while rigid flower centroids prevent stretching
+        phase = math.tau * (1.75 * self.m_u_eff - 0.85 * self.m_v_eff - t / 1.85)
         gust = np.sin(phase)
 
-        dx = (0.9 + 3.6 * gust) * self.m_weight_eff
-        dy = (1.5 * np.cos(phase + 0.5)) * self.m_weight_eff
+        # Noticeable foreground/midground sway so wind motion reads clearly in every frame
+        sway_amp = 0.25 + 0.75 * self.m_weight_eff
+        dx = (2.5 + 11.5 * gust) * sway_amp
+        dy = (4.2 * np.cos(phase + 0.45)) * sway_amp
 
-        warped = _bilinear_sample(self.meadow_base, self.m_x - dx, self.m_y - dy)
+        map_x = (self.m_x - dx).astype(np.float32)
+        map_y = (self.m_y - dy).astype(np.float32)
+        warped = cv2.remap(self.meadow_base, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
-        # Rolling valley mist just below the pine trees
-        mist_tex = sample_noise(self.mist_noise, self.m_u * 1.6 - t * 0.022, self.m_v * 2.5)
-        mist_band = np.exp(-((self.m_v - 0.045) / 0.09) ** 2)
-        mist_alpha = np.clip(mist_band * (0.16 + 0.24 * mist_tex) * (0.65 + 0.35 * moon_vis), 0.0, 0.40)
-        mist_rgb = np.array([0.36, 0.52, 0.78], dtype=np.float32)
+        # Subtle drifting valley mist wisps instead of a thick static smudge bar
+        mist_tex = sample_noise(self.mist_noise, self.m_u * 1.8 - t * 0.045, self.m_v * 2.8)
+        mist_band = np.exp(-((self.m_v - 0.04) / 0.075) ** 2)
+        mist_alpha = np.clip(mist_band * np.maximum(0.0, mist_tex - 0.35) * 0.32 * (0.65 + 0.35 * moon_vis), 0.0, 0.16)
+        mist_rgb = np.array([0.36, 0.54, 0.82], dtype=np.float32)
 
-        # Drifting cloud-shadow mottle and breeze crest shimmer
-        mottle = sample_noise(self.mottle_noise, self.m_u * 1.4 - t * 0.015, self.m_v * 1.1 + t * 0.008)
-        cloud_shadow = 0.84 + 0.18 * mottle * (0.35 + 0.65 * moon_vis)
-        gust_shimmer = 1.0 + 0.10 * np.sin(phase + 0.4) * self.m_weight_eff
-        moon_scale = 0.80 + 0.22 * moon_vis
+        # Visible sweeping wind-gust highlight waves and drifting cloud shadows
+        mottle = sample_noise(self.mottle_noise, self.m_u * 1.4 - t * 0.032, self.m_v * 1.1 + t * 0.014)
+        cloud_shadow = 0.78 + 0.26 * mottle * (0.30 + 0.70 * moon_vis)
+        gust_shimmer = 1.0 + 0.18 * np.sin(phase + 0.35) * sway_amp
+        moon_scale = 0.74 + 0.28 * moon_vis
 
         lit = warped * cloud_shadow[:, :, None] * gust_shimmer[:, :, None] * moon_scale
         lit = lit * (1.0 - mist_alpha[:, :, None]) + mist_rgb[None, None, :] * mist_alpha[:, :, None]
@@ -507,19 +513,12 @@ class DreamcoreMeadowScene:
         if self.enable_ascii:
             frame, active_glyphs = self._overlay_optional_ascii(frame)
 
-        # Soft atmospheric bloom around moon, shooting star, and fireflies
-        small = Image.fromarray((np.clip((frame - 0.45) / 0.55, 0.0, 1.0) * 255.0).astype(np.uint8)).resize(
-            (self.canvas.width // 4, self.canvas.height // 4),
-            Image.Resampling.BILINEAR,
-        )
-        bloom = np.asarray(
-            small.filter(ImageFilter.GaussianBlur(radius=5)).resize(
-                (self.canvas.width, self.canvas.height),
-                Image.Resampling.BILINEAR,
-            ),
-            dtype=np.float32,
-        ) / 255.0
-        frame = np.clip(frame + bloom * 0.30, 0.0, 1.0)
+        # Fast downsampled OpenCV Gaussian bloom around moon, shooting star, and fireflies
+        highlights = np.clip((frame - 0.45) / 0.55, 0.0, 1.0)
+        small = cv2.resize(highlights, (self.canvas.width // 4, self.canvas.height // 4), interpolation=cv2.INTER_LINEAR)
+        blurred = cv2.GaussianBlur(small, (0, 0), sigmaX=5.0)
+        bloom = cv2.resize(blurred, (self.canvas.width, self.canvas.height), interpolation=cv2.INTER_LINEAR)
+        frame = np.clip(frame + bloom * 0.32, 0.0, 1.0)
 
         fade_rows = 76
         grad = np.linspace(1.0, 0.16, fade_rows, dtype=np.float32)[:, None, None]
