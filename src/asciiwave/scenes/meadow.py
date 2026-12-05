@@ -1,62 +1,27 @@
 from dataclasses import dataclass
 import math
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
 import pygame
 
-from asciiwave.config import CanvasConfig, DARK_TO_BRIGHT_RAMP, Palette
+from asciiwave.config import CanvasConfig, DEFAULT_MEADOW_IMAGE_PATH, Palette
 from asciiwave.effects.hud import format_meadow_hud_lines
 from asciiwave.renderer import AsciiRenderer, FrameGrid
-from asciiwave.scenes.sky import BlueHourSky, SkyFrame, sample_noise
+from asciiwave.scenes.sky import make_tileable_noise, sample_noise
+
+
+# Delicate structural ASCII glyphs blend into clouds and grass without obscuring daisies
+MEADOW_ASCII_RAMP = " .,:;-~=+*o"
 
 
 @dataclass(frozen=True)
-class MeadowConfig:
-    paint_w: int = 360
-    paint_h: int = 640
-    horizon_ratio: float = 0.43
-    cam_height: float = 1.65
-    focal_px: float = 215.0
-    forward_speed: float = 1.65
-    z_near: float = 0.72
-    z_far: float = 25.0
-    n_blades: int = 4400
-    n_daisies: int = 330
-    n_fireflies: int = 44
-
-
-def _make_daisy_sprite(size: int = 64, n_petals: int = 13, tilt: float = 0.0) -> pygame.Surface:
-    """Pre-bake a crisp white-and-gold daisy flower head."""
-    surf = pygame.Surface((size, size), pygame.SRCALPHA)
-    cx = cy = size / 2.0
-    outer_r = size * 0.46
-    inner_r = size * 0.14
-
-    for i in range(n_petals):
-        ang = tilt + (2.0 * math.pi * i) / n_petals
-        ca, sa = math.cos(ang), math.sin(ang)
-        px, py = -sa, ca
-        tip_x = cx + ca * outer_r
-        tip_y = cy + sa * outer_r
-        mid_x = cx + ca * (outer_r * 0.56)
-        mid_y = cy + sa * (outer_r * 0.56)
-        base_x = cx + ca * (inner_r * 0.55)
-        base_y = cy + sa * (inner_r * 0.55)
-        w = size * 0.070
-        pts = [
-            (base_x + px * w * 0.55, base_y + py * w * 0.55),
-            (mid_x + px * w, mid_y + py * w),
-            (tip_x, tip_y),
-            (mid_x - px * w, mid_y - py * w),
-            (base_x - px * w * 0.55, base_y - py * w * 0.55),
-        ]
-        shade = 236 + int(16 * math.sin(ang + 0.6))
-        pygame.draw.polygon(surf, (shade, min(255, shade + 2), 255, 250), pts)
-
-    pygame.draw.circle(surf, (198, 152, 40, 255), (int(cx), int(cy)), max(2, int(size * 0.155)))
-    pygame.draw.circle(surf, (248, 212, 86, 255), (int(cx), int(cy)), max(2, int(size * 0.118)))
-    return surf
+class ShootingStarEvent:
+    start_x: float
+    start_y: float
+    end_x: float
+    end_y: float
 
 
 def _make_firefly_halo(size: int = 48) -> pygame.Surface:
@@ -78,308 +43,381 @@ def _make_firefly_halo(size: int = 48) -> pygame.Surface:
     return surf
 
 
-class DreamcoreMeadowScene:
-    """3D blue-hour infinite daisy meadow rendered through hybrid painted + ASCII textures."""
+def _bilinear_sample(arr: np.ndarray, fx: np.ndarray, fy: np.ndarray) -> np.ndarray:
+    h, w = arr.shape[:2]
+    fx_c = np.clip(fx, 0.0, float(w - 1))
+    fy_c = np.clip(fy, 0.0, float(h - 1))
+    x0 = np.floor(fx_c).astype(np.int32)
+    y0 = np.floor(fy_c).astype(np.int32)
+    x1 = np.minimum(x0 + 1, w - 1)
+    y1 = np.minimum(y0 + 1, h - 1)
+    wx = fx_c - x0
+    wy = fy_c - y0
+    if arr.ndim == 3:
+        wx = wx[:, :, None]
+        wy = wy[:, :, None]
+    return (
+        arr[y0, x0] * (1.0 - wx) * (1.0 - wy)
+        + arr[y0, x1] * wx * (1.0 - wy)
+        + arr[y1, x0] * (1.0 - wx) * wy
+        + arr[y1, x1] * wx * wy
+    )
 
-    def __init__(self, canvas: CanvasConfig | None = None, palette: Palette | None = None) -> None:
+
+class DreamcoreMeadowScene:
+    """Animates the reference blue-hour daisy meadow artwork with drifting clouds, moon, wind, and ASCII texture."""
+
+    def __init__(
+        self,
+        image_path: Path = DEFAULT_MEADOW_IMAGE_PATH,
+        canvas: CanvasConfig | None = None,
+        palette: Palette | None = None,
+    ) -> None:
+        if not image_path.exists():
+            raise FileNotFoundError(f"Meadow artwork not found: {image_path}")
+
         self.canvas = canvas or CanvasConfig()
         self.palette = palette or Palette()
-        self.cfg = MeadowConfig()
         self.show_hud = True
 
-        self.sky = BlueHourSky(self.cfg.paint_w, self.cfg.paint_h, self.cfg.horizon_ratio)
         self.grid = FrameGrid(self.canvas.rows, self.canvas.cols)
         self.renderer = AsciiRenderer(self.canvas, self.palette)
-        self.paint_surf = pygame.Surface((self.cfg.paint_w, self.cfg.paint_h))
-        self.hero_surf = pygame.Surface((self.cfg.paint_w, self.cfg.paint_h), pygame.SRCALPHA)
+        self.ramp_codes = np.array([ord(c) - 32 for c in MEADOW_ASCII_RAMP], dtype=np.int32)
 
-        self.daisy_variants = [_make_daisy_sprite(64, 13, tilt=i * 0.25) for i in range(4)]
-        self.daisy_cache: dict[tuple[int, int, int], pygame.Surface] = {}
-        self.firefly_halo = _make_firefly_halo(48)
-        self.firefly_cache: dict[int, pygame.Surface] = {}
-
-        self._init_ground_coords()
-        self._init_meadow_objects()
-        self._build_ramp_lut()
+        self._prepare_artwork_layers(image_path)
+        self._init_sky_elements()
+        self._init_fireflies()
+        self._init_ascii_dither()
 
     def reset(self) -> None:
         self.renderer.reset_trail()
 
-    def _build_ramp_lut(self) -> None:
-        self.ramp_codes = np.array([ord(c) - 32 for c in DARK_TO_BRIGHT_RAMP], dtype=np.int32)
-        rng = np.random.default_rng(7)
-        self.cell_jitter = rng.uniform(-0.05, 0.05, size=(self.canvas.rows, self.canvas.cols)).astype(np.float32)
-        self.cell_drop = rng.random((self.canvas.rows, self.canvas.cols)).astype(np.float32)
+    def _prepare_artwork_layers(self, image_path: Path) -> None:
+        raw = Image.open(image_path).convert("RGB")
+        rw, rh = raw.size
+        # Crop cleanly to 640x1024 -> 720x1152 (5:8) so bottom reaches y=1280 with zero reflection seam
+        crop_w = int(round(rw * (640.0 / 768.0)))
+        x_start = (rw - crop_w) // 2
+        cropped = raw.crop((x_start, 0, x_start + crop_w, rh))
 
-    def _init_ground_coords(self) -> None:
-        gh = self.cfg.paint_h - self.sky.horizon_y
-        yy, xx = np.mgrid[0:gh, 0 : self.cfg.paint_w].astype(np.float32)
-        dy = np.maximum(yy + 1.0, 1.0)
-        self.g_z = (self.cfg.cam_height * self.cfg.focal_px) / dy
-        self.g_x = ((xx - self.cfg.paint_w * 0.5) * self.g_z) / self.cfg.focal_px
-        self.g_near = np.exp(-self.g_z / 16.0).astype(np.float32)
-
-    def _init_meadow_objects(self) -> None:
-        rng = np.random.default_rng(2026)
-        z_span = self.cfg.z_far - self.cfg.z_near
-
-        self.b_z0 = rng.uniform(0.0, z_span, size=self.cfg.n_blades).astype(np.float32)
-        self.b_x_norm = rng.uniform(-1.35, 1.35, size=self.cfg.n_blades).astype(np.float32)
-        self.b_tall = rng.uniform(0.28, 0.58, size=self.cfg.n_blades).astype(np.float32)
-        self.b_phase = rng.uniform(0.0, 2.0 * math.pi, size=self.cfg.n_blades).astype(np.float32)
-        self.b_tint = rng.uniform(0.0, 1.0, size=self.cfg.n_blades).astype(np.float32)
-
-        self.d_z0 = rng.uniform(0.0, z_span, size=self.cfg.n_daisies).astype(np.float32)
-        self.d_x_norm = rng.uniform(-1.18, 1.18, size=self.cfg.n_daisies).astype(np.float32)
-        self.d_tall = rng.uniform(0.32, 0.56, size=self.cfg.n_daisies).astype(np.float32)
-        self.d_size = rng.uniform(0.11, 0.18, size=self.cfg.n_daisies).astype(np.float32)
-        self.d_variant = rng.integers(0, len(self.daisy_variants), size=self.cfg.n_daisies)
-        self.d_phase = rng.uniform(0.0, 2.0 * math.pi, size=self.cfg.n_daisies).astype(np.float32)
-
-        self.f_z0 = rng.uniform(0.0, z_span, size=self.cfg.n_fireflies).astype(np.float32)
-        self.f_x_norm = rng.uniform(-0.90, 0.90, size=self.cfg.n_fireflies).astype(np.float32)
-        self.f_hover = rng.uniform(0.28, 1.05, size=self.cfg.n_fireflies).astype(np.float32)
-        self.f_phase = rng.uniform(0.0, 2.0 * math.pi, size=self.cfg.n_fireflies).astype(np.float32)
-        self.f_freq = rng.uniform(1.1, 2.3, size=self.cfg.n_fireflies).astype(np.float32)
-
-    def _get_daisy_surface(self, variant: int, px_size: int, shade_bucket: int) -> pygame.Surface:
-        quant_w = max(4, min(64, int(round(px_size / 2.0) * 2)))
-        # Foreshortened 3D perspective makes daisies lie horizontally across the meadow
-        quant_h = max(3, int(round(quant_w * 0.60)))
-        key = (variant, quant_w, shade_bucket)
-        cached = self.daisy_cache.get(key)
-        if cached is not None:
-            return cached
-
-        base = pygame.transform.smoothscale(self.daisy_variants[variant], (quant_w, quant_h))
-        tint_val = 105 + shade_bucket * 25
-        tinted = base.copy()
-        tinted.fill(
-            (tint_val, min(255, int(tint_val * 1.03)), min(255, int(tint_val * 1.08)), 255),
-            special_flags=pygame.BLEND_RGBA_MULT,
+        # Remove frozen top-left shooting star fragment inside cropped image using adjacent clean sky
+        arr_c = np.asarray(cropped, dtype=np.float32) / 255.0
+        patch_h = min(118, arr_c.shape[0])
+        patch_w = min(115, arr_c.shape[1])
+        donor = arr_c[:patch_h, 190 : 190 + patch_w].copy()
+        feather = np.linspace(1.0, 0.0, 20, dtype=np.float32)[None, :, None]
+        arr_c[:patch_h, : patch_w - 20] = donor[:, :-20]
+        arr_c[:patch_h, patch_w - 20 : patch_w] = (
+            donor[:, -20:] * feather + arr_c[:patch_h, patch_w - 20 : patch_w] * (1.0 - feather)
         )
-        self.daisy_cache[key] = tinted
-        return tinted
 
-    def _get_firefly_surface(self, px_size: int) -> pygame.Surface:
-        quant = max(6, min(48, int(round(px_size / 2.0) * 2)))
-        cached = self.firefly_cache.get(quant)
+        # Resize proportionally so width = 720 and height = 1152 (flush to bottom edge y=1280)
+        target_h = int(round(self.canvas.width * (rh / crop_w)))
+        resized = Image.fromarray((np.clip(arr_c, 0, 1) * 255).astype(np.uint8)).resize(
+            (self.canvas.width, target_h),
+            Image.Resampling.LANCZOS,
+        )
+        art = np.asarray(resized, dtype=np.float32) / 255.0
+
+        w, h = self.canvas.width, self.canvas.height
+        canvas_art = np.zeros((h, w, 3), dtype=np.float32)
+        y_offset = max(0, h - target_h)
+        canvas_art[y_offset:h] = art[: h - y_offset]
+
+        # Fill top margin seamlessly with deep starry zenith gradient and soft cloud fade-out
+        if y_offset > 0:
+            top_sky_col = np.percentile(art[:50], 25, axis=(0, 1))
+            zenith_blue = np.array([0.022, 0.062, 0.20], dtype=np.float32)
+            t_top = np.linspace(0.0, 1.0, y_offset, dtype=np.float32)[:, None, None]
+            canvas_art[:y_offset] = zenith_blue[None, None, :] * (1.0 - t_top) + top_sky_col[None, None, :] * t_top
+
+            blend_h = min(72, target_h)
+            blend_alpha = np.linspace(0.0, 1.0, blend_h, dtype=np.float32)[:, None, None]
+            canvas_art[y_offset : y_offset + blend_h] = (
+                top_sky_col[None, None, :] * (1.0 - blend_alpha)
+                + canvas_art[y_offset : y_offset + blend_h] * blend_alpha
+            )
+
+        # Locate the exact pine treeline silhouette band around 50%-56% height
+        band_y0 = int(0.49 * h)
+        band_y1 = int(0.57 * h)
+        band = canvas_art[band_y0:band_y1]
+        band_luma = band.max(axis=2)
+
+        tree_top = np.full(w, int(0.520 * h), dtype=np.int32)
+        tree_bottom = np.full(w, int(0.550 * h), dtype=np.int32)
+        for col in range(w):
+            dark_ys = np.where(band_luma[:, col] < 0.145)[0]
+            if len(dark_ys):
+                tree_top[col] = band_y0 + int(dark_ys.min())
+                tree_bottom[col] = band_y0 + int(dark_ys.max())
+
+        self.horizon_y = int(np.median(tree_bottom))
+        self.tree_top_mean = int(np.median(tree_top))
+
+        # Build crisp pine treeline mask & static silhouette layer
+        yy_full = np.arange(h, dtype=np.int32)[:, None]
+        raw_tree = (yy_full >= tree_top[None, :]) & (yy_full <= tree_bottom[None, :] + 2) & (canvas_art.max(axis=2) < 0.19)
+        tree_img = Image.fromarray((raw_tree.astype(np.float32) * 255).astype(np.uint8)).filter(
+            ImageFilter.GaussianBlur(radius=0.8)
+        )
+        self.tree_mask = (np.asarray(tree_img, dtype=np.float32) / 255.0)
+        self.tree_rgb = canvas_art.copy()
+
+        # Build a smooth horizontal cosine-crossfaded sky loop (avoids mirror butterfly seams)
+        sky_h = int(tree_bottom.max()) + 4
+        sky_src = canvas_art[:sky_h].copy()
+        for col in range(w):
+            ty = max(6, int(tree_top[col]) - 4)
+            fill_rgb = sky_src[ty - 4 : ty, col].mean(axis=0)
+            sky_src[ty:sky_h, col] = fill_rgb
+
+        overlap = 180
+        loop_w = w - overlap
+        t_fade = (0.5 - 0.5 * np.cos(np.linspace(0.0, math.pi, overlap, dtype=np.float32)))[None, :, None]
+        sky_loop = sky_src[:, :loop_w].copy()
+        sky_loop[:, :overlap] = sky_src[:, :overlap] * t_fade + sky_src[:, loop_w:] * (1.0 - t_fade)
+
+        self.sky_h = sky_h
+        self.sky_loop = sky_loop
+
+        # Estimate static daisy count in the artwork for accurate HUD telemetry
+        meadow = canvas_art[self.horizon_y :]
+        white_daisies = (meadow[:, :, 2] > 0.58) & (meadow[:, :, 0] > 0.40)
+        self.daisy_count = max(180, int(round(white_daisies.sum() / 58.0)))
+
+        self.meadow_base = canvas_art.copy()
+        self.mottle_noise = make_tileable_noise(256, power=3.2, seed=317)
+        self.cloud_veils = make_tileable_noise(256, power=3.4, seed=409)
+
+        # Precompute meadow wave weight & normalized coordinates
+        yy_m, xx_m = np.mgrid[self.horizon_y : h, 0:w].astype(np.float32)
+        self.m_x = xx_m
+        self.m_y = yy_m
+        self.m_u = xx_m / float(w)
+        depth = (yy_m - float(self.horizon_y)) / max(1.0, float(h - self.horizon_y))
+        self.m_v = depth
+        self.m_weight = (depth ** 0.82).astype(np.float32)
+
+    def _init_sky_elements(self) -> None:
+        w = self.canvas.width
+        rng = np.random.default_rng(77)
+
+        # Glowing moon sits right along the drifting cloud bands for organic cloud occlusion
+        self.moon_x = 0.70
+        self.moon_y = 0.34
+        yy, xx = np.mgrid[0 : self.sky_h, 0:w].astype(np.float32)
+        aspect = w / float(max(self.sky_h, 1))
+        self.moon_dist = np.hypot((xx / w - self.moon_x) * aspect, yy / self.sky_h - self.moon_y)
+        self.moon_disc = np.clip((0.038 - self.moon_dist) / 0.006, 0.0, 1.0)
+        self.moon_halo_near = np.exp(-self.moon_dist / 0.095)
+        self.moon_halo_far = np.exp(-self.moon_dist / 0.27)
+
+        # Twinkling stars in dark sky gaps
+        n_stars = 120
+        self.star_y = rng.integers(8, max(24, self.tree_top_mean - 16), size=n_stars)
+        self.star_x = rng.integers(6, w - 6, size=n_stars)
+        self.star_phase = rng.uniform(0.0, 2.0 * math.pi, size=n_stars)
+        self.star_speed = rng.uniform(1.1, 2.8, size=n_stars)
+
+        self.shooting_stars: list[ShootingStarEvent] = []
+        for _ in range(12):
+            sx = float(rng.uniform(0.06 * w, 0.62 * w))
+            sy = float(rng.uniform(18.0, self.tree_top_mean * 0.42))
+            dx = float(rng.uniform(140.0, 250.0))
+            dy = float(rng.uniform(60.0, 130.0))
+            self.shooting_stars.append(
+                ShootingStarEvent(sx, sy, min(w - 8.0, sx + dx), min(self.tree_top_mean - 24.0, sy + dy))
+            )
+
+    def _init_fireflies(self) -> None:
+        rng = np.random.default_rng(2027)
+        n = 38
+        self.ff_x0 = rng.uniform(0.04 * self.canvas.width, 0.96 * self.canvas.width, size=n).astype(np.float32)
+        self.ff_depth = rng.uniform(0.08, 0.94, size=n).astype(np.float32)
+        self.ff_vx = rng.uniform(4.0, 13.0, size=n).astype(np.float32)
+        self.ff_amp_x = rng.uniform(8.0, 26.0, size=n).astype(np.float32)
+        self.ff_amp_y = rng.uniform(5.0, 16.0, size=n).astype(np.float32)
+        self.ff_freq = rng.uniform(0.8, 1.9, size=n).astype(np.float32)
+        self.ff_phase = rng.uniform(0.0, 2.0 * math.pi, size=n).astype(np.float32)
+
+        self.firefly_halo = _make_firefly_halo(48)
+        self.firefly_cache: dict[int, pygame.Surface] = {}
+        self.ff_surf = pygame.Surface((self.canvas.width, self.canvas.height), pygame.SRCALPHA)
+
+    def _init_ascii_dither(self) -> None:
+        rng = np.random.default_rng(13)
+        self.cell_jitter = rng.uniform(-0.045, 0.045, size=(self.canvas.rows, self.canvas.cols)).astype(np.float32)
+        self.cell_gate = rng.random((self.canvas.rows, self.canvas.cols)).astype(np.float32)
+
+    def _get_firefly_sprite(self, px_size: int) -> pygame.Surface:
+        q = max(8, min(48, int(round(px_size / 2.0) * 2)))
+        cached = self.firefly_cache.get(q)
         if cached is None:
-            cached = pygame.transform.smoothscale(self.firefly_halo, (quant, quant))
-            self.firefly_cache[quant] = cached
+            cached = pygame.transform.smoothscale(self.firefly_halo, (q, q))
+            self.firefly_cache[q] = cached
         return cached
 
-    def _paint_ground_backdrop(self, t: float, moon_vis: float) -> np.ndarray:
-        mottle = sample_noise(
-            self.sky.mottle_noise,
-            self.g_x * 0.045 - t * 0.014,
-            (self.g_z + t * self.cfg.forward_speed) * 0.032,
+    def _render_sky(self, t: float) -> tuple[np.ndarray, float]:
+        w = self.canvas.width
+        loop_w = self.sky_loop.shape[1]
+        shift = int(round(t * 11.0)) % loop_w
+        idx_x = (np.arange(w) - shift) % loop_w
+        sky = self.sky_loop[:, idx_x].copy()
+
+        # Subtle drifting wispy cloud veil creates evolving cloud shapes and moon occlusion
+        u_grid = (np.arange(w, dtype=np.float32)[None, :] / w) * 1.3 - t * 0.014
+        v_grid = np.arange(self.sky_h, dtype=np.float32)[:, None] / max(self.sky_h, 1)
+        veil = sample_noise(self.cloud_veils, u_grid, v_grid * 0.8 + t * 0.002)
+
+        moon_px = int(round(self.moon_x * w))
+        moon_py = int(round(self.moon_y * self.sky_h))
+        moon_cloud_luma = float(sky[max(0, moon_py - 10) : moon_py + 10, max(0, moon_px - 10) : moon_px + 10].mean())
+        moon_veil = float(veil[moon_py, moon_px])
+        # Higher cloud brightness or dense cloud veil smoothly dims the moon behind clouds
+        moon_vis = float(np.clip(1.22 - moon_cloud_luma * 1.45 - max(0.0, moon_veil - 0.38) * 1.05, 0.14, 1.0))
+
+        # Silver-blue moon orb and cloud rim glow behind the drifting clouds
+        sky_luma = sky.max(axis=2)
+        cloud_rim = np.clip((sky_luma - 0.25) * 1.9, 0.0, 1.0) * self.moon_halo_far
+        moon_rgb = np.array([0.95, 0.98, 1.0], dtype=np.float32)
+        rim_rgb = np.array([0.45, 0.65, 1.0], dtype=np.float32)
+
+        sky = np.clip(
+            sky * (0.88 + 0.22 * veil[:, :, None])
+            + self.moon_disc[:, :, None] * moon_rgb[None, None, :] * (0.20 + 0.80 * moon_vis)
+            + self.moon_halo_near[:, :, None] * rim_rgb[None, None, :] * (0.18 + 0.55 * moon_vis)
+            + cloud_rim[:, :, None] * rim_rgb[None, None, :] * (0.25 + 0.45 * moon_vis),
+            0.0,
+            1.0,
         )
-        far_rgb = np.array([0.05, 0.13, 0.25], dtype=np.float32) + moon_vis * np.array([0.035, 0.065, 0.11], dtype=np.float32)
-        near_rgb = np.array([0.045, 0.13, 0.085], dtype=np.float32) + moon_vis * np.array([0.03, 0.075, 0.045], dtype=np.float32)
-        tone = 0.64 + 0.36 * mottle * (0.35 + 0.65 * moon_vis)
-        ground = far_rgb[None, None, :] + self.g_near[:, :, None] * (near_rgb * tone[:, :, None] - far_rgb[None, None, :])
-        return np.clip(ground, 0.0, 1.0)
 
-    def _draw_3d_field(self, t: float, moon_vis: float) -> tuple[int, int]:
-        z_span = self.cfg.z_far - self.cfg.z_near
-        travel = t * self.cfg.forward_speed
-        cx = self.cfg.paint_w * 0.5
-        hy = self.sky.horizon_y
+        # Twinkling stars in dark sky regions
+        twinkle = 0.45 + 0.55 * np.sin(t * self.star_speed + self.star_phase)
+        dark_gate = np.clip((0.32 - sky_luma[self.star_y, self.star_x]) / 0.18, 0.0, 1.0)
+        star_add = twinkle * dark_gate * 0.72
+        sky[self.star_y, self.star_x] = np.clip(
+            sky[self.star_y, self.star_x] + star_add[:, None] * np.array([0.85, 0.92, 1.0], dtype=np.float32),
+            0.0,
+            1.0,
+        )
 
-        self.hero_surf.fill((0, 0, 0, 0))
+        # Live diagonal shooting star streak
+        self._draw_shooting_star(sky, t)
+        return sky, moon_vis
 
-        b_z = self.cfg.z_near + ((self.b_z0 - travel) % z_span)
-        b_x = self.b_x_norm * (0.9 + b_z * 0.68)
+    def _draw_shooting_star(self, sky: np.ndarray, t: float) -> None:
+        interval = 4.2
+        duration = 0.68
+        idx = int(t // interval)
+        local_t = t - idx * interval
+        if not (0.2 <= local_t <= 0.2 + duration):
+            return
 
-        d_z = self.cfg.z_near + ((self.d_z0 - travel) % z_span)
-        d_x = self.d_x_norm * (0.85 + d_z * 0.62)
+        prog = (local_t - 0.2) / duration
+        ev = self.shooting_stars[idx % len(self.shooting_stars)]
+        hx = ev.start_x + (ev.end_x - ev.start_x) * prog
+        hy = ev.start_y + (ev.end_y - ev.start_y) * prog
+        dx = (ev.end_x - ev.start_x) * 0.34
+        dy = (ev.end_y - ev.start_y) * 0.34
+        env = float(math.sin(math.pi * prog))
 
-        n_b = len(b_z)
-        all_z = np.concatenate([b_z, d_z])
-        order = np.argsort(-all_z)
+        steps = 44
+        for s in range(steps):
+            frac = 1.0 - s / steps
+            px = int(round(hx - dx * (s / steps)))
+            py = int(round(hy - dy * (s / steps)))
+            if 1 <= py < self.tree_top_mean and 1 <= px < self.canvas.width - 1:
+                glow = env * (frac ** 1.5)
+                col = glow * np.array([0.96, 0.98, 1.0], dtype=np.float32)
+                sky[py, px] = np.clip(sky[py, px] + col, 0.0, 1.0)
+                if s < 8:
+                    sky[py - 1 : py + 2, px - 1 : px + 2] = np.clip(
+                        sky[py - 1 : py + 2, px - 1 : px + 2] + col * (0.45 * (1.0 - s / 8.0)),
+                        0.0,
+                        1.0,
+                    )
 
-        b_gust = 0.5 + 0.5 * np.sin(0.28 * b_x - 0.14 * b_z - 1.55 * t)
-        d_gust = 0.5 + 0.5 * np.sin(0.28 * d_x - 0.14 * d_z - 1.55 * t)
-        b_mottle = sample_noise(self.sky.mottle_noise, b_x * 0.045 - t * 0.014, (b_z + travel) * 0.032)
-        d_mottle = sample_noise(self.sky.mottle_noise, d_x * 0.045 - t * 0.014, (d_z + travel) * 0.032)
+    def _render_meadow(self, t: float, moon_vis: float) -> np.ndarray:
+        # Coherent single-direction wind gusts swaying grass and daisies across the field
+        phase1 = math.tau * (1.85 * self.m_u - 0.95 * self.m_v - t / 1.85)
+        phase2 = math.tau * (3.1 * self.m_u + 0.5 * self.m_v - t / 1.15)
+        gust = 0.68 * np.sin(phase1) + 0.32 * np.sin(phase2)
 
-        far_c = np.array([18.0, 40.0, 68.0], dtype=np.float32) + moon_vis * np.array([12.0, 22.0, 32.0], dtype=np.float32)
-        dark_c = np.array([22.0, 64.0, 40.0], dtype=np.float32) + moon_vis * np.array([14.0, 34.0, 20.0], dtype=np.float32)
-        light_c = np.array([44.0, 128.0, 70.0], dtype=np.float32) + moon_vis * np.array([34.0, 68.0, 40.0], dtype=np.float32)
+        dx = (2.0 + 7.2 * gust) * self.m_weight
+        dy = (3.0 * np.cos(phase1 + 0.6)) * self.m_weight
 
-        daisies_drawn = 0
-        for idx in order:
-            if idx < n_b:
-                i = int(idx)
-                z = float(b_z[i])
-                if z > self.cfg.z_far - 0.3:
-                    continue
-                scale = self.cfg.focal_px / z
-                x0 = cx + float(b_x[i]) * scale
-                y0 = hy + self.cfg.cam_height * scale
-                if not (-20.0 <= x0 <= self.cfg.paint_w + 20.0 and hy - 6 <= y0 <= self.cfg.paint_h + 28.0):
-                    continue
+        warped = _bilinear_sample(self.meadow_base, self.m_x - dx, self.m_y - dy)
 
-                tall = float(self.b_tall[i])
-                gust = float(b_gust[i])
-                bend = (0.14 + 0.28 * gust + 0.05 * math.sin(2.4 * t + float(self.b_phase[i]))) * tall
-                xm = x0 + bend * 0.55 * scale
-                ym = y0 - tall * 0.55 * scale
-                xt = x0 + bend * scale
-                yt = y0 - tall * (1.0 - 0.14 * gust) * scale
+        # Subtle drifting cloud-shadow mottle and breeze crest shimmer
+        mottle = sample_noise(self.mottle_noise, self.m_u * 1.4 - t * 0.015, self.m_v * 1.1 + t * 0.008)
+        cloud_shadow = 0.78 + 0.26 * mottle * (0.40 + 0.60 * moon_vis)
+        gust_shimmer = 1.0 + 0.15 * np.sin(phase1 + 0.4) * self.m_weight
+        moon_scale = 0.78 + 0.26 * moon_vis
 
-                near = math.exp(-z / 11.5)
-                fade = min(1.0, (self.cfg.z_far - z) / 4.5)
-                lit = (0.30 + 0.44 * gust + 0.26 * float(b_mottle[i])) * (0.48 + 0.52 * moon_vis) * float(0.75 + 0.25 * self.b_tint[i])
-                base_col = dark_c + lit * (light_c - dark_c)
-                col = far_c + near * fade * (base_col - far_c)
-                width = max(1, min(3, int(round(scale * 0.017))))
-                pygame.draw.lines(
-                    self.paint_surf,
-                    (int(col[0]), int(col[1]), int(col[2])),
-                    False,
-                    [(int(x0), int(y0)), (int(xm), int(ym)), (int(xt), int(yt))],
-                    width,
-                )
-            else:
-                i = int(idx - n_b)
-                z = float(d_z[i])
-                if z > self.cfg.z_far - 1.5:
-                    continue
-                scale = self.cfg.focal_px / z
-                x0 = cx + float(d_x[i]) * scale
-                y0 = hy + self.cfg.cam_height * scale
-                if not (-28.0 <= x0 <= self.cfg.paint_w + 28.0 and hy - 4 <= y0 <= self.cfg.paint_h + 36.0):
-                    continue
+        return np.clip(warped * cloud_shadow[:, :, None] * gust_shimmer[:, :, None] * moon_scale, 0.0, 1.0)
 
-                tall = float(self.d_tall[i])
-                gust = float(d_gust[i])
-                nod = 0.04 * math.sin(2.8 * t + float(self.d_phase[i])) + 0.18 * gust
-                hx = x0 + nod * tall * scale
-                hy_tip = y0 - tall * scale
+    def _draw_fireflies(self, frame_f32: np.ndarray, t: float) -> int:
+        self.ff_surf.fill((0, 0, 0, 0))
+        w = float(self.canvas.width)
+        h = float(self.canvas.height)
+        hud_limit = h - self.canvas.bottom_hud_rows * self.canvas.cell_h - 10
+        drawn = 0
 
-                near = math.exp(-z / 12.0)
-                fade = min(1.0, (self.cfg.z_far - z) / 4.5)
-                stem_col = far_c + near * fade * ((dark_c * 0.85 + light_c * 0.35) - far_c)
-                pygame.draw.line(
-                    self.paint_surf,
-                    (int(stem_col[0]), int(stem_col[1]), int(stem_col[2])),
-                    (int(x0), int(y0)),
-                    (int(hx), int(hy_tip)),
-                    max(1, min(3, int(round(scale * 0.018)))),
-                )
-
-                px_size = int(round(float(self.d_size[i]) * scale * 2.0))
-                if px_size >= 4:
-                    shade_f = near * fade * (0.45 + 0.35 * moon_vis + 0.20 * float(d_mottle[i]))
-                    shade_bucket = max(0, min(6, int(round(shade_f * 6))))
-                    sprite = self._get_daisy_surface(int(self.d_variant[i]), px_size, shade_bucket)
-                    pos = (int(hx - sprite.get_width() // 2), int(hy_tip - sprite.get_height() // 2))
-                    self.paint_surf.blit(sprite, pos)
-                    if z < 8.5:
-                        self.hero_surf.blit(sprite, pos)
-                else:
-                    glow = int(min(255, (115 + 135 * moon_vis) * near * fade))
-                    pygame.draw.circle(self.paint_surf, (glow, glow, min(255, glow + 15)), (int(hx), int(hy_tip)), 1)
-                daisies_drawn += 1
-
-        # Drifting golden-chartreuse fireflies
-        f_z = self.cfg.z_near + ((self.f_z0 - travel * 0.85) % z_span)
-        f_x = self.f_x_norm * (0.85 + f_z * 0.62) + 0.42 * np.sin(0.9 * t + self.f_phase)
-        fireflies_drawn = 0
-        for i in range(self.cfg.n_fireflies):
-            z = float(f_z[i])
-            if z > self.cfg.z_far - 2.0:
-                continue
-            pulse = max(0.0, math.sin(float(self.f_freq[i]) * t + float(self.f_phase[i]))) ** 1.6
-            if pulse < 0.12:
-                continue
-            scale = self.cfg.focal_px / z
-            sx = cx + float(f_x[i]) * scale
-            y_world = self.cfg.cam_height - float(self.f_hover[i]) - 0.14 * math.sin(1.7 * t + float(self.f_phase[i]))
-            sy = hy + y_world * scale
-            if not (0.0 <= sx < self.cfg.paint_w and hy * 0.65 <= sy < self.cfg.paint_h):
+        for i in range(len(self.ff_x0)):
+            pulse = max(0.0, math.sin(float(self.ff_freq[i]) * t + float(self.ff_phase[i]))) ** 1.5
+            if pulse < 0.14:
                 continue
 
-            halo_size = int(round(scale * 0.17 * (0.7 + 0.5 * pulse)))
-            if halo_size >= 6:
-                halo = self._get_firefly_surface(halo_size).copy()
-                alpha_scale = int(min(255, 255 * pulse * math.exp(-z / 16.0)))
-                halo.set_alpha(alpha_scale)
-                pos = (int(sx - halo.get_width() // 2), int(sy - halo.get_height() // 2))
-                self.paint_surf.blit(halo, pos, special_flags=pygame.BLEND_RGBA_ADD)
-                self.hero_surf.blit(halo, pos, special_flags=pygame.BLEND_RGBA_ADD)
-            fireflies_drawn += 1
+            d = float(self.ff_depth[i])
+            base_y = self.horizon_y + d * (hud_limit - self.horizon_y)
+            x = (float(self.ff_x0[i]) + float(self.ff_vx[i]) * t + float(self.ff_amp_x[i]) * math.sin(0.9 * t + float(self.ff_phase[i]))) % w
+            y = base_y + float(self.ff_amp_y[i]) * math.cos(1.3 * t + float(self.ff_phase[i]))
+            if not (self.horizon_y - 12 <= y < hud_limit):
+                continue
 
-        return daisies_drawn, fireflies_drawn
+            halo_px = int(round((12.0 + 26.0 * d) * (0.75 + 0.4 * pulse)))
+            halo = self._get_firefly_sprite(halo_px).copy()
+            halo.set_alpha(int(min(255, 240 * pulse * (0.55 + 0.45 * d))))
+            self.ff_surf.blit(
+                halo,
+                (int(x - halo.get_width() // 2), int(y - halo.get_height() // 2)),
+            )
+            drawn += 1
 
-    def _compose_hybrid_ascii(
-        self,
-        painted_rgb: np.ndarray,
-        sky_frame: SkyFrame,
-        hero_alpha: np.ndarray,
-        t: float,
-        daisies_drawn: int,
-        fireflies_drawn: int,
-    ) -> np.ndarray:
-        """Weave ASCII glyphs across clouds & meadow while keeping moon, trees, and close daisies crisp."""
+        ff_rgb = pygame.surfarray.pixels3d(self.ff_surf).transpose(1, 0, 2).astype(np.float32) / 255.0
+        ff_alpha = pygame.surfarray.pixels_alpha(self.ff_surf).T.astype(np.float32) / 255.0
+        np.copyto(frame_f32, np.clip(frame_f32 + ff_rgb * ff_alpha[:, :, None] * 1.15, 0.0, 1.0))
+        return drawn
+
+    def _overlay_delicate_ascii(self, base_rgb: np.ndarray) -> tuple[np.ndarray, int]:
+        """Apply a subtle shimmering ASCII texture over clouds and meadow without burying daisies."""
         grid_h = self.canvas.rows * self.canvas.cell_h
         grid_w = self.canvas.cols * self.canvas.cell_w
 
-        view = painted_rgb[:grid_h, :grid_w].astype(np.float32) / 255.0
+        view = base_rgb[:grid_h, :grid_w]
         cells = view.reshape(self.canvas.rows, self.canvas.cell_h, self.canvas.cols, self.canvas.cell_w, 3)
         cell_rgb = cells.mean(axis=(1, 3))
-        cell_max = cells.max(axis=(1, 3))
+        luma = 0.2126 * cell_rgb[:, :, 0] + 0.7152 * cell_rgb[:, :, 1] + 0.0722 * cell_rgb[:, :, 2]
 
-        blended_cell = 0.72 * cell_rgb + 0.28 * cell_max
-        luma = 0.2126 * blended_cell[:, :, 0] + 0.7152 * blended_cell[:, :, 1] + 0.0722 * blended_cell[:, :, 2]
-
-        # Build hero-preservation mask at cell resolution (moon orb, pine trees, close daisies, fireflies)
-        full_hero = np.zeros((self.cfg.paint_h, self.cfg.paint_w), dtype=np.float32)
-        full_hero[: self.sky.horizon_y] = sky_frame.hero_mask.astype(np.float32)
-        hero_img = Image.fromarray((np.clip(full_hero, 0, 1) * 255).astype(np.uint8)).resize(
-            (self.canvas.cols, self.canvas.rows),
-            Image.Resampling.BILINEAR,
+        # Protect daisy petals/centers and pine trees from heavy ASCII overwrite
+        horizon_row = int(round(self.horizon_y / self.canvas.cell_h))
+        is_daisy = (cell_rgb[:, :, 2] > 0.56) & (cell_rgb[:, :, 0] > 0.40) & (
+            np.arange(self.canvas.rows)[:, None] > horizon_row
         )
-        sky_hero = np.asarray(hero_img, dtype=np.float32) / 255.0
-
-        fg_hero_img = Image.fromarray((np.clip(hero_alpha, 0, 1) * 255).astype(np.uint8)).resize(
-            (self.canvas.cols, self.canvas.rows),
-            Image.Resampling.BILINEAR,
-        )
-        fg_hero = np.asarray(fg_hero_img, dtype=np.float32) / 255.0
-        hero_weight = np.clip(np.maximum(sky_hero, fg_hero), 0.0, 1.0)
-
-        # Keep ASCII glyphs dense on clouds and meadow blades while leaving clear sky smooth
-        full_clouds = np.zeros((self.cfg.paint_h, self.cfg.paint_w), dtype=np.float32)
-        full_clouds[: self.sky.horizon_y] = sky_frame.cloud_cover
-        cloud_cells = np.asarray(
-            Image.fromarray((np.clip(full_clouds, 0, 1) * 255).astype(np.uint8)).resize(
-                (self.canvas.cols, self.canvas.rows),
-                Image.Resampling.BILINEAR,
-            ),
-            dtype=np.float32,
-        ) / 255.0
-
         active_rows = self.canvas.rows - self.canvas.bottom_hud_rows
-        in_sky = np.arange(self.canvas.rows)[:, None] < int(self.canvas.rows * self.cfg.horizon_ratio)
-        sky_density_gate = (~in_sky) | (cloud_cells > 0.20) | (luma > 0.44) | (self.cell_drop < 0.14)
-        grass_density_gate = in_sky | (luma > 0.14) | (self.cell_drop < 0.45)
-        not_hero = hero_weight < 0.28
+        row_idx = np.arange(self.canvas.rows)[:, None]
+        in_sky = row_idx < horizon_row
 
-        luma_dithered = np.clip(luma + self.cell_jitter, 0.0, 1.0)
-        ramp_idx = np.clip((luma_dithered * (len(self.ramp_codes) - 1)).astype(np.int32), 1, len(self.ramp_codes) - 1)
-        is_lit = (
-            (luma > 0.07)
-            & (np.arange(self.canvas.rows)[:, None] < active_rows)
-            & sky_density_gate
-            & grass_density_gate
-            & not_hero
-        )
+        # Keep glyphs concentrated on lit cloud edges and meadow wind shimmer
+        texture_gate = np.where(in_sky, (luma > 0.24) | (self.cell_gate < 0.20), (luma > 0.12) & (self.cell_gate < 0.62))
+        is_lit = (row_idx < active_rows) & texture_gate & ~is_daisy & (luma > 0.09)
+
+        dithered = np.clip(luma + self.cell_jitter, 0.0, 1.0)
+        ramp_idx = np.clip((dithered * (len(self.ramp_codes) - 1)).astype(np.int32), 1, len(self.ramp_codes) - 1)
 
         self.grid.glyphs[:] = np.where(is_lit, self.ramp_codes[ramp_idx], 0)
-        self.grid.rgb[:] = np.where(is_lit[:, :, None], np.clip(blended_cell * 1.30 + 0.04, 0.0, 1.0), 0.0)
+        self.grid.rgb[:] = np.where(is_lit[:, :, None], np.clip(cell_rgb * 1.25 + 0.05, 0.0, 1.0), 0.0)
 
         masks = self.renderer.atlas[self.grid.glyphs]
         lit = masks[:, :, :, :, None] * self.grid.rgb[:, :, None, None, :]
@@ -390,14 +428,26 @@ class DreamcoreMeadowScene:
         x_pad = (self.canvas.width - grid_w) // 2
         fg_canvas[y_pad : y_pad + grid_h, x_pad : x_pad + grid_w] = fg_grid
 
-        under_paint = painted_rgb.astype(np.float32) / 255.0
-        fade_rows = 76
-        grad = np.linspace(1.0, 0.12, fade_rows, dtype=np.float32)[:, None, None]
-        under_paint[-fade_rows:, :, :] *= grad
+        blended = np.clip(base_rgb * 0.92 + fg_canvas * 0.28, 0.0, 1.0)
+        return blended, self.grid.active_count()
 
-        # Keep painted moon, close daisies, and fireflies luminous underneath the ASCII weave
-        composed = np.clip(under_paint * 0.78 + fg_canvas * 0.56, 0.0, 1.0)
-        small = Image.fromarray((np.clip((under_paint - 0.34) / 0.66, 0.0, 1.0) * 255.0).astype(np.uint8)).resize(
+    def step_frame(self, t: float) -> np.ndarray:
+        sky_rgb, moon_vis = self._render_sky(t)
+        meadow_rgb = self._render_meadow(t, moon_vis)
+
+        frame = np.zeros((self.canvas.height, self.canvas.width, 3), dtype=np.float32)
+        frame[: self.sky_h] = sky_rgb
+        frame[self.horizon_y :] = meadow_rgb
+
+        # Composite static sharp pine treeline on top of drifting sky and horizon edge
+        tm = self.tree_mask[:, :, None]
+        frame = frame * (1.0 - tm) + self.tree_rgb * tm
+
+        fireflies_drawn = self._draw_fireflies(frame, t)
+        frame, active_glyphs = self._overlay_delicate_ascii(frame)
+
+        # Soft atmospheric bloom and dark footer fade for crisp HUD readability
+        small = Image.fromarray((np.clip((frame - 0.36) / 0.64, 0.0, 1.0) * 255.0).astype(np.uint8)).resize(
             (self.canvas.width // 4, self.canvas.height // 4),
             Image.Resampling.BILINEAR,
         )
@@ -408,24 +458,14 @@ class DreamcoreMeadowScene:
             ),
             dtype=np.float32,
         ) / 255.0
-        composed = np.clip(composed + bloom * 0.40, 0.0, 1.0)
+        frame = np.clip(frame + bloom * 0.34, 0.0, 1.0)
 
-        frame = (composed * 255.0).astype(np.uint8)
+        fade_rows = 76
+        grad = np.linspace(1.0, 0.16, fade_rows, dtype=np.float32)[:, None, None]
+        frame[-fade_rows:, :, :] *= grad
+
+        out_u8 = (np.clip(frame, 0.0, 1.0) * 255.0).astype(np.uint8)
         if self.show_hud:
-            hud = format_meadow_hud_lines(t, daisies_drawn, sky_frame.moon_vis, fireflies_drawn, self.grid.active_count())
-            frame = self.renderer.draw_hud(frame, hud)
-        return frame
-
-    def step_frame(self, t: float) -> np.ndarray:
-        sky_frame = self.sky.compute_frame(t)
-        ground_rgb = self._paint_ground_backdrop(t, sky_frame.moon_vis)
-        backdrop = np.vstack([sky_frame.rgb, ground_rgb])
-        backdrop_u8 = (np.clip(backdrop, 0.0, 1.0) * 255.0).astype(np.uint8)
-        pygame.surfarray.blit_array(self.paint_surf, backdrop_u8.transpose(1, 0, 2))
-
-        daisies_drawn, fireflies_drawn = self._draw_3d_field(t, sky_frame.moon_vis)
-
-        full_surf = pygame.transform.smoothscale(self.paint_surf, (self.canvas.width, self.canvas.height))
-        painted_rgb = pygame.surfarray.array3d(full_surf).transpose(1, 0, 2)
-        hero_alpha = pygame.surfarray.array_alpha(self.hero_surf).T.astype(np.float32) / 255.0
-        return self._compose_hybrid_ascii(painted_rgb, sky_frame, hero_alpha, t, daisies_drawn, fireflies_drawn)
+            hud = format_meadow_hud_lines(t, self.daisy_count, moon_vis, fireflies_drawn, active_glyphs)
+            out_u8 = self.renderer.draw_hud(out_u8, hud)
+        return out_u8

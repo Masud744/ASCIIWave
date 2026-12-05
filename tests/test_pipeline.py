@@ -1,6 +1,14 @@
 import numpy as np
 
-from asciiwave.config import CanvasConfig, DEFAULT_IMAGE_PATH, EnvironmentConfig, FigureLayout, Palette, WindConfig
+from asciiwave.config import (
+    CanvasConfig,
+    DEFAULT_IMAGE_PATH,
+    DEFAULT_MEADOW_IMAGE_PATH,
+    EnvironmentConfig,
+    FigureLayout,
+    Palette,
+    WindConfig,
+)
 from asciiwave.effects.environment import (
     build_petals,
     build_shooting_stars,
@@ -110,7 +118,7 @@ def test_tileable_noise_range_and_shape() -> None:
 
 
 def test_meadow_scene_renders_expected_shape_and_hud() -> None:
-    meadow = DreamcoreMeadowScene()
+    meadow = DreamcoreMeadowScene(DEFAULT_MEADOW_IMAGE_PATH)
     cfg = CanvasConfig()
 
     f0 = meadow.step_frame(0.5)

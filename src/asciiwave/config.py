@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_IMAGE_PATH = ROOT_DIR / "assets" / "scarlet_huntress.png"
+DEFAULT_MEADOW_IMAGE_PATH = ROOT_DIR / "assets" / "dreamcore_meadow.png"
 
 # Smooth perceptual luminance ramp avoids boxy letters cluttering faces
 DARK_TO_BRIGHT_RAMP = " .,:;~=+*ox#%$@"
