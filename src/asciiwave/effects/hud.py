@@ -20,11 +20,12 @@ def format_meadow_hud_lines(
     daisies: int,
     moon_vis: float,
     fireflies: int,
-    active_glyphs: int,
+    active_glyphs: int = 0,
 ) -> tuple[str, str, str]:
     top_right = f"t {t:05.2f}s"
     moon_pct = int(round(moon_vis * 100))
+    glyph_part = f"  glyphs {active_glyphs:,}" if active_glyphs > 0 else ""
     bottom_left = (
-        f"@Masud744/ASCIIWave  daisies {daisies:,}  moon {moon_pct:3d}%  fireflies {fireflies:2d}  glyphs {active_glyphs:,}"
+        f"@Masud744/ASCIIWave  daisies {daisies:,}  moon {moon_pct:3d}%  fireflies {fireflies:2d}{glyph_part}"
     )
     return top_right, bottom_left, DEFAULT_HINT

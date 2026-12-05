@@ -128,6 +128,10 @@ def test_meadow_scene_renders_expected_shape_and_hud() -> None:
     assert f0.dtype == np.uint8
     assert not np.array_equal(f0, f1)
 
-    _, bottom_left, _ = format_meadow_hud_lines(2.0, 280, 0.75, 22, 6200)
+    _, bottom_left, _ = format_meadow_hud_lines(2.0, 280, 0.75, 22)
     assert "@Masud744/ASCIIWave" in bottom_left
     assert "daisies 280" in bottom_left
+    assert "glyphs" not in bottom_left
+
+    _, bottom_ascii, _ = format_meadow_hud_lines(2.0, 280, 0.75, 22, 6200)
+    assert "glyphs 6,200" in bottom_ascii

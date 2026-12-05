@@ -1,5 +1,6 @@
 numpy>=2.0.0
 pygame>=2.6.0
 pillow>=11.0.0
+opencv-python>=4.10.0
 pytest>=8.0.0
 

@@ -15,9 +15,9 @@ from asciiwave.scene import AsciiWaveScene
 from asciiwave.scenes.meadow import DreamcoreMeadowScene
 
 
-def _create_scene(scene_name: str, image_path: Path) -> AsciiWaveScene | DreamcoreMeadowScene:
+def _create_scene(scene_name: str, image_path: Path, enable_ascii: bool = False) -> AsciiWaveScene | DreamcoreMeadowScene:
     if scene_name == "meadow":
-        return DreamcoreMeadowScene()
+        return DreamcoreMeadowScene(enable_ascii=enable_ascii)
     if scene_name == "huntress":
         return AsciiWaveScene(image_path=image_path)
     raise ValueError(f"Unknown scene: {scene_name}")
@@ -94,9 +94,10 @@ def main() -> None:
     parser.add_argument("--screenshot", type=Path, default=None, help="Save a single PNG frame and exit")
     parser.add_argument("--time", type=float, default=3.2, help="Timestamp in seconds for --screenshot")
     parser.add_argument("--no-hud", action="store_true", help="Hide HUD overlay")
+    parser.add_argument("--ascii", action="store_true", help="Overlay subtle ASCII texture on meadow scene")
     args = parser.parse_args()
 
-    scene = _create_scene(args.scene, args.image)
+    scene = _create_scene(args.scene, args.image, enable_ascii=args.ascii)
     scene.show_hud = not args.no_hud
 
     if args.screenshot is not None:
